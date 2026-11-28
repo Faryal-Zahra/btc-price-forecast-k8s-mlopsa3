@@ -4,6 +4,7 @@ Provides endpoints for health check, predictions, and model metrics.
 """
 
 import json
+import time
 import logging
 import os
 import threading
@@ -30,6 +31,7 @@ _scaler = None
 _metrics = {}
 _model_loaded = False
 _last_loaded = None
+_START_TIME = time.time()
 
 
 # ---------------------------------------------------------------------------
@@ -167,6 +169,8 @@ def health():
             {
                 "status": "healthy",
                 "model_loaded": _model_loaded,
+                "model_version": _metrics.get("model_version", "unknown"),
+                "uptime_seconds": round(time.time() - _START_TIME, 2),
                 "timestamp": datetime.now(timezone.utc).replace(tzinfo=None).isoformat() + "Z",
             }
         ),
@@ -183,7 +187,7 @@ def predict():
     # ---- parse + validate request body ------------------------------------
     body = request.get_json(silent=True) or {}
 
-    days = body.get("days", 7)
+    days = body.get("forecast_days", body.get("days", 7))
 
     # Type check
     if not isinstance(days, int) or isinstance(days, bool):
