@@ -101,10 +101,49 @@ def _fetch_coingecko(days: int = 730) -> pd.DataFrame:
     return df
 
 
+def _fetch_binance(days: int = 730) -> pd.DataFrame:
+    """
+    Fallback: daily BTCUSDT klines from the Binance public market-data API
+    (no API key needed; returns OHLCV, max 1000 candles per request).
+    """
+    import requests
+
+    logger.info("Falling back to Binance public API (last %d days)", days)
+    url = "https://data-api.binance.vision/api/v3/klines"
+    end_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    start_ms = end_ms - days * 24 * 60 * 60 * 1000
+
+    rows = []
+    while start_ms < end_ms:
+        resp = requests.get(
+            url,
+            params={"symbol": "BTCUSDT", "interval": "1d", "startTime": start_ms, "limit": 1000},
+            timeout=30,
+        )
+        resp.raise_for_status()
+        batch = resp.json()
+        if not batch:
+            break
+        rows.extend(batch)
+        start_ms = batch[-1][0] + 24 * 60 * 60 * 1000
+
+    if not rows:
+        raise ValueError("Binance returned no data")
+
+    df = pd.DataFrame(rows).iloc[:, :6]
+    df.columns = ["ts_ms", "Open", "High", "Low", "Close", "Volume"]
+    df["Date"] = pd.to_datetime(df["ts_ms"], unit="ms").dt.normalize()
+    df = df.drop(columns=["ts_ms"]).set_index("Date")
+    df = df.astype(float)
+    df = df[~df.index.duplicated(keep="last")]
+    logger.info("Binance: fetched %d rows", len(df))
+    return df
+
+
 def fetch_raw_data(lookback_years: int = 2) -> pd.DataFrame:
     """
     Fetch raw BTC-USD data for the last *lookback_years* years.
-    Tries yfinance first; falls back to CoinGecko.
+    Tries yfinance first, then Binance, then CoinGecko.
     """
     end = datetime.now(timezone.utc).replace(tzinfo=None).strftime("%Y-%m-%d")
     start = (datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=lookback_years * 365)).strftime(
@@ -114,7 +153,12 @@ def fetch_raw_data(lookback_years: int = 2) -> pd.DataFrame:
     try:
         df = _fetch_yfinance(start, end)
     except Exception:
-        df = _fetch_coingecko(days=lookback_years * 365)
+        try:
+            df = _fetch_binance(days=lookback_years * 365)
+        except Exception as exc:
+            logger.warning("Binance fetch failed: %s", exc)
+            # CoinGecko's free tier only serves the last 365 days
+            df = _fetch_coingecko(days=min(lookback_years * 365, 365))
 
     return df
 
