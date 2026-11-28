@@ -8,7 +8,7 @@ Also exposes forecast_next_n_days() for iterative multi-step forecasting.
 
 import json
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -197,8 +197,8 @@ def save_artifacts(
     logger.info("Scaler saved to %s", SCALER_PATH)
 
     metrics["training_samples"] = training_samples
-    metrics["last_trained"] = datetime.utcnow().isoformat() + "Z"
-    metrics["model_version"] = datetime.utcnow().strftime("v%Y%m%d_%H%M%S")
+    metrics["last_trained"] = datetime.now(timezone.utc).replace(tzinfo=None).isoformat() + "Z"
+    metrics["model_version"] = datetime.now(timezone.utc).replace(tzinfo=None).strftime("v%Y%m%d_%H%M%S")
     metrics["last_price"] = last_price
 
     with open(METRICS_PATH, "w") as fh:

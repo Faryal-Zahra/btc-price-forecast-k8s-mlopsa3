@@ -6,7 +6,7 @@ Fallback source: CoinGecko public REST API
 """
 
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import numpy as np
@@ -106,8 +106,10 @@ def fetch_raw_data(lookback_years: int = 2) -> pd.DataFrame:
     Fetch raw BTC-USD data for the last *lookback_years* years.
     Tries yfinance first; falls back to CoinGecko.
     """
-    end = datetime.utcnow().strftime("%Y-%m-%d")
-    start = (datetime.utcnow() - timedelta(days=lookback_years * 365)).strftime("%Y-%m-%d")
+    end = datetime.now(timezone.utc).replace(tzinfo=None).strftime("%Y-%m-%d")
+    start = (datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=lookback_years * 365)).strftime(
+        "%Y-%m-%d"
+    )
 
     try:
         df = _fetch_yfinance(start, end)
