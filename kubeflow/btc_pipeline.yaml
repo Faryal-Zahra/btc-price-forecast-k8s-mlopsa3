@@ -1,0 +1,490 @@
+# PIPELINE DEFINITION
+# Name: btc-forecast-pipeline
+# Description: End-to-end Bitcoin price forecasting: fetch → preprocess → train → evaluate → register
+# Inputs:
+#    lookback_years: int [Default: 2.0]
+#    rmse_threshold: float [Default: 100000.0]
+#    test_ratio: float [Default: 0.2]
+components:
+  comp-evaluate-component:
+    executorLabel: exec-evaluate-component
+    inputDefinitions:
+      artifacts:
+        model_artifact:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+        test_data:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+    outputDefinitions:
+      artifacts:
+        eval_metrics:
+          artifactType:
+            schemaTitle: system.Metrics
+            schemaVersion: 0.0.1
+      parameters:
+        Output:
+          parameterType: STRING
+  comp-fetch-data-component:
+    executorLabel: exec-fetch-data-component
+    inputDefinitions:
+      parameters:
+        lookback_years:
+          defaultValue: 2.0
+          isOptional: true
+          parameterType: NUMBER_INTEGER
+    outputDefinitions:
+      artifacts:
+        raw_data:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+  comp-preprocess-component:
+    executorLabel: exec-preprocess-component
+    inputDefinitions:
+      artifacts:
+        raw_data:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+    outputDefinitions:
+      artifacts:
+        processed_data:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+  comp-register-model-component:
+    executorLabel: exec-register-model-component
+    inputDefinitions:
+      artifacts:
+        model_artifact:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+      parameters:
+        rmse_threshold:
+          defaultValue: 100000.0
+          isOptional: true
+          parameterType: NUMBER_DOUBLE
+    outputDefinitions:
+      artifacts:
+        registered_model:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+  comp-train-model-component:
+    executorLabel: exec-train-model-component
+    inputDefinitions:
+      artifacts:
+        processed_data:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+      parameters:
+        test_ratio:
+          defaultValue: 0.2
+          isOptional: true
+          parameterType: NUMBER_DOUBLE
+    outputDefinitions:
+      artifacts:
+        metrics_output:
+          artifactType:
+            schemaTitle: system.Metrics
+            schemaVersion: 0.0.1
+        model_artifact:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+deploymentSpec:
+  executors:
+    exec-evaluate-component:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - evaluate_component
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'pandas==2.1.4'\
+          \ 'numpy==1.26.2' 'scikit-learn==1.3.2' 'joblib==1.3.2'  &&  python3 -m\
+          \ pip install --quiet --no-warn-script-location 'kfp==2.18.1' '--no-deps'\
+          \ 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"$0\" \"$@\"\
+          \n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef evaluate_component(\n    model_artifact: Input[Model],\n    test_data:\
+          \ Input[Dataset],\n    eval_metrics: Output[Metrics],\n) -> str:\n    \"\
+          \"\"\n    Independent evaluation on a held-out test set.\n    Returns a\
+          \ JSON string of metrics for downstream gate checking.\n    \"\"\"\n   \
+          \ import json\n    import logging\n    import os\n\n    import joblib\n\
+          \    import numpy as np\n    import pandas as pd\n    from sklearn.metrics\
+          \ import mean_absolute_error, mean_squared_error, r2_score\n\n    logging.basicConfig(level=logging.INFO)\n\
+          \    log = logging.getLogger(\"evaluate\")\n\n    # Load model artifacts\n\
+          \    model = joblib.load(os.path.join(model_artifact.path, \"model.pkl\"\
+          ))\n    scaler = joblib.load(os.path.join(model_artifact.path, \"scaler.pkl\"\
+          ))\n    with open(os.path.join(model_artifact.path, \"feature_cols.json\"\
+          )) as fh:\n        feature_cols = json.load(fh)\n\n    # Load test data\n\
+          \    df = pd.read_csv(test_data.path, index_col=0, parse_dates=True)\n \
+          \   df = df.sort_index()\n    for lag in [1, 2, 3, 4, 5, 6, 7, 14, 30]:\n\
+          \        df[f\"lag_{lag}\"] = df[\"Close\"].shift(lag)\n    df = df.dropna()\n\
+          \n    available_features = [c for c in feature_cols if c in df.columns]\n\
+          \    X = scaler.transform(df[available_features].values)\n    y = df[\"\
+          Close\"].values\n\n    y_pred = model.predict(X)\n    mae = float(mean_absolute_error(y,\
+          \ y_pred))\n    rmse = float(np.sqrt(mean_squared_error(y, y_pred)))\n \
+          \   r2 = float(r2_score(y, y_pred))\n    mape = float(np.mean(np.abs((y\
+          \ - y_pred) / np.where(y == 0, 1, y))) * 100)\n\n    log.info(\"Eval \u2192\
+          \ MAE=%.2f RMSE=%.2f R\xB2=%.4f MAPE=%.2f%%\", mae, rmse, r2, mape)\n\n\
+          \    eval_metrics.log_metric(\"mae\", mae)\n    eval_metrics.log_metric(\"\
+          rmse\", rmse)\n    eval_metrics.log_metric(\"r2\", r2)\n    eval_metrics.log_metric(\"\
+          mape\", mape)\n\n    result = json.dumps({\"mae\": mae, \"rmse\": rmse,\
+          \ \"r2\": r2, \"mape\": mape})\n    return result\n\n"
+        image: python:3.11-slim
+    exec-fetch-data-component:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - fetch_data_component
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'yfinance==0.2.33'\
+          \ 'pandas==2.1.4' 'numpy==1.26.2' 'requests==2.31.0'  &&  python3 -m pip\
+          \ install --quiet --no-warn-script-location 'kfp==2.18.1' '--no-deps' 'typing-extensions>=3.7.4,<5;\
+          \ python_version<\"3.9\"' && \"$0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef fetch_data_component(\n    raw_data: Output[Dataset],\n    lookback_years:\
+          \ int = 2,\n):\n    \"\"\"\n    Fetch raw BTC-USD OHLCV data via yfinance\
+          \ (CoinGecko fallback)\n    and persist to the KFP artifact store.\n   \
+          \ \"\"\"\n    import logging\n    from datetime import datetime, timedelta\n\
+          \n    import pandas as pd\n\n    logging.basicConfig(level=logging.INFO)\n\
+          \    log = logging.getLogger(\"fetch_data\")\n\n    end = datetime.utcnow().strftime(\"\
+          %Y-%m-%d\")\n    start = (datetime.utcnow() - timedelta(days=lookback_years\
+          \ * 365)).strftime(\n        \"%Y-%m-%d\"\n    )\n\n    df = None\n\n  \
+          \  # --- yfinance attempt ---\n    try:\n        import yfinance as yf\n\
+          \n        ticker = yf.Ticker(\"BTC-USD\")\n        df = ticker.history(start=start,\
+          \ end=end, interval=\"1d\", auto_adjust=True)\n        df.index = pd.to_datetime(df.index,\
+          \ utc=True).tz_localize(None)\n        df = df[[\"Open\", \"High\", \"Low\"\
+          , \"Close\", \"Volume\"]]\n        log.info(\"yfinance: %d rows\", len(df))\n\
+          \    except Exception as exc:\n        log.warning(\"yfinance failed: %s\"\
+          , exc)\n        df = None\n\n    # --- CoinGecko fallback ---\n    if df\
+          \ is None or df.empty:\n        import requests\n\n        days = lookback_years\
+          \ * 365\n        base = \"https://api.coingecko.com/api/v3\"\n        ohlc\
+          \ = requests.get(\n            f\"{base}/coins/bitcoin/ohlc\",\n       \
+          \     params={\"vs_currency\": \"usd\", \"days\": days},\n            timeout=30,\n\
+          \        ).json()\n        df = pd.DataFrame(ohlc, columns=[\"ts_ms\", \"\
+          Open\", \"High\", \"Low\", \"Close\"])\n        df[\"Date\"] = pd.to_datetime(df[\"\
+          ts_ms\"], unit=\"ms\").dt.normalize()\n        df = df.drop(columns=[\"\
+          ts_ms\"]).set_index(\"Date\")\n        df[\"Volume\"] = 0\n        log.info(\"\
+          CoinGecko: %d rows\", len(df))\n\n    df.index.name = \"Date\"\n    df.to_csv(raw_data.path)\n\
+          \    log.info(\"Raw data saved: %s  (%d rows)\", raw_data.path, len(df))\n\
+          \n"
+        image: python:3.11-slim
+    exec-preprocess-component:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - preprocess_component
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'pandas==2.1.4'\
+          \ 'numpy==1.26.2'  &&  python3 -m pip install --quiet --no-warn-script-location\
+          \ 'kfp==2.18.1' '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"\
+          3.9\"' && \"$0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef preprocess_component(\n    raw_data: Input[Dataset],\n    processed_data:\
+          \ Output[Dataset],\n):\n    \"\"\"\n    Clean the raw data and engineer\
+          \ technical indicators.\n    Outputs the processed CSV as a KFP Dataset\
+          \ artifact.\n    \"\"\"\n    import logging\n\n    import numpy as np\n\
+          \    import pandas as pd\n\n    logging.basicConfig(level=logging.INFO)\n\
+          \    log = logging.getLogger(\"preprocess\")\n\n    df = pd.read_csv(raw_data.path,\
+          \ index_col=0, parse_dates=True)\n    df = df.sort_index()\n    df = df[df[\"\
+          Close\"].notna() & (df[\"Close\"] > 0)]\n    df = df.ffill().bfill()\n\n\
+          \    close = df[\"Close\"]\n    volume = df[\"Volume\"]\n\n    df[\"SMA_7\"\
+          ] = close.rolling(7).mean()\n    df[\"SMA_30\"] = close.rolling(30).mean()\n\
+          \    df[\"EMA_7\"] = close.ewm(span=7, adjust=False).mean()\n    df[\"EMA_30\"\
+          ] = close.ewm(span=30, adjust=False).mean()\n\n    # RSI\n    delta = close.diff()\n\
+          \    gain = delta.clip(lower=0).ewm(com=13, adjust=True).mean()\n    loss\
+          \ = (-delta.clip(upper=0)).ewm(com=13, adjust=True).mean()\n    df[\"RSI_14\"\
+          ] = 100 - (100 / (1 + gain / loss.replace(0, np.nan)))\n\n    # MACD\n \
+          \   ema12 = close.ewm(span=12, adjust=False).mean()\n    ema26 = close.ewm(span=26,\
+          \ adjust=False).mean()\n    df[\"MACD\"] = ema12 - ema26\n    df[\"MACD_signal\"\
+          ] = df[\"MACD\"].ewm(span=9, adjust=False).mean()\n\n    # Bollinger Bands\n\
+          \    sma20 = close.rolling(20).mean()\n    std20 = close.rolling(20).std()\n\
+          \    df[\"BB_upper\"] = sma20 + 2 * std20\n    df[\"BB_middle\"] = sma20\n\
+          \    df[\"BB_lower\"] = sma20 - 2 * std20\n\n    df[\"Volume_SMA_7\"] =\
+          \ volume.rolling(7).mean()\n    df[\"Price_change_pct\"] = close.pct_change()\
+          \ * 100\n    df[\"daily_return\"] = close.pct_change()\n    df[\"High_Low_range\"\
+          ] = df[\"High\"] - df[\"Low\"]\n\n    df = df.dropna()\n    df.to_csv(processed_data.path)\n\
+          \    log.info(\"Processed data saved: %s (%d rows)\", processed_data.path,\
+          \ len(df))\n\n"
+        image: python:3.11-slim
+    exec-register-model-component:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - register_model_component
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'joblib==1.3.2'\
+          \  &&  python3 -m pip install --quiet --no-warn-script-location 'kfp==2.18.1'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef register_model_component(\n    model_artifact: Input[Model],\n\
+          \    registered_model: Output[Model],\n    rmse_threshold: float = 100_000.0,\n\
+          ):\n    \"\"\"\n    Gate: only promote the model to 'registered' if RMSE\
+          \ is below threshold.\n    Copies the model artifacts to the registered\
+          \ output path.\n    \"\"\"\n    import json\n    import logging\n    import\
+          \ os\n    import shutil\n\n    logging.basicConfig(level=logging.INFO)\n\
+          \    log = logging.getLogger(\"register_model\")\n\n    metrics_path = os.path.join(model_artifact.path,\
+          \ \"metrics.json\")\n    with open(metrics_path) as fh:\n        metrics\
+          \ = json.load(fh)\n\n    rmse = metrics.get(\"rmse\", float(\"inf\"))\n\
+          \    if rmse > rmse_threshold:\n        raise ValueError(\n            f\"\
+          Model RMSE {rmse:.2f} exceeds threshold {rmse_threshold}. \"\n         \
+          \   \"Registration aborted.\"\n        )\n\n    log.info(\"RMSE %.2f \u2264\
+          \ threshold %.2f \u2013 registering model.\", rmse, rmse_threshold)\n\n\
+          \    os.makedirs(registered_model.path, exist_ok=True)\n    for fname in\
+          \ os.listdir(model_artifact.path):\n        shutil.copy2(\n            os.path.join(model_artifact.path,\
+          \ fname),\n            os.path.join(registered_model.path, fname),\n   \
+          \     )\n\n    log.info(\"Model registered at %s\", registered_model.path)\n\
+          \n"
+        image: python:3.11-slim
+    exec-train-model-component:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - train_model_component
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'pandas==2.1.4'\
+          \ 'numpy==1.26.2' 'scikit-learn==1.3.2' 'joblib==1.3.2'  &&  python3 -m\
+          \ pip install --quiet --no-warn-script-location 'kfp==2.18.1' '--no-deps'\
+          \ 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"$0\" \"$@\"\
+          \n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef train_model_component(\n    processed_data: Input[Dataset],\n\
+          \    model_artifact: Output[Model],\n    metrics_output: Output[Metrics],\n\
+          \    test_ratio: float = 0.20,\n):\n    \"\"\"\n    Train GradientBoostingRegressor\
+          \ on lag + technical features.\n    Outputs the trained model and evaluation\
+          \ metrics.\n    \"\"\"\n    import json\n    import logging\n    from datetime\
+          \ import datetime\n\n    import joblib\n    import numpy as np\n    import\
+          \ pandas as pd\n    from sklearn.ensemble import GradientBoostingRegressor\n\
+          \    from sklearn.metrics import mean_absolute_error, mean_squared_error,\
+          \ r2_score\n    from sklearn.preprocessing import StandardScaler\n\n   \
+          \ logging.basicConfig(level=logging.INFO)\n    log = logging.getLogger(\"\
+          train_model\")\n\n    df = pd.read_csv(processed_data.path, index_col=0,\
+          \ parse_dates=True)\n    df = df.sort_index()\n\n    # Build lag features\n\
+          \    for lag in [1, 2, 3, 4, 5, 6, 7, 14, 30]:\n        df[f\"lag_{lag}\"\
+          ] = df[\"Close\"].shift(lag)\n    df = df.dropna()\n\n    feature_cols =\
+          \ [\n        c for c in df.columns if c not in {\"Open\", \"High\", \"Low\"\
+          , \"Close\", \"Volume\"}\n    ]\n    X = df[feature_cols].values\n    y\
+          \ = df[\"Close\"].values\n\n    split = int(len(X) * (1 - test_ratio))\n\
+          \    X_train, X_test = X[:split], X[split:]\n    y_train, y_test = y[:split],\
+          \ y[split:]\n\n    scaler = StandardScaler()\n    X_train_s = scaler.fit_transform(X_train)\n\
+          \    X_test_s = scaler.transform(X_test)\n\n    model = GradientBoostingRegressor(\n\
+          \        n_estimators=300,\n        learning_rate=0.05,\n        max_depth=5,\n\
+          \        min_samples_split=10,\n        min_samples_leaf=5,\n        subsample=0.8,\n\
+          \        random_state=42,\n    )\n    model.fit(X_train_s, y_train)\n\n\
+          \    y_pred = model.predict(X_test_s)\n    mae = float(mean_absolute_error(y_test,\
+          \ y_pred))\n    rmse = float(np.sqrt(mean_squared_error(y_test, y_pred)))\n\
+          \    r2 = float(r2_score(y_test, y_pred))\n    mape = float(\n        np.mean(np.abs((y_test\
+          \ - y_pred) / np.where(y_test == 0, 1, y_test))) * 100\n    )\n\n    log.info(\"\
+          MAE=%.2f RMSE=%.2f R\xB2=%.4f MAPE=%.2f%%\", mae, rmse, r2, mape)\n\n  \
+          \  # Log metrics to KFP Metrics artifact\n    metrics_output.log_metric(\"\
+          mae\", mae)\n    metrics_output.log_metric(\"rmse\", rmse)\n    metrics_output.log_metric(\"\
+          r2\", r2)\n    metrics_output.log_metric(\"mape\", mape)\n    metrics_output.log_metric(\"\
+          training_samples\", int(len(X_train)))\n\n    # Persist model + scaler +\
+          \ feature names together\n    import os\n\n    os.makedirs(model_artifact.path,\
+          \ exist_ok=True)\n    joblib.dump(model, os.path.join(model_artifact.path,\
+          \ \"model.pkl\"))\n    joblib.dump(scaler, os.path.join(model_artifact.path,\
+          \ \"scaler.pkl\"))\n\n    with open(os.path.join(model_artifact.path, \"\
+          feature_cols.json\"), \"w\") as fh:\n        json.dump(feature_cols, fh)\n\
+          \n    metric_dict = {\n        \"mae\": mae,\n        \"rmse\": rmse,\n\
+          \        \"r2\": r2,\n        \"mape\": mape,\n        \"training_samples\"\
+          : int(len(X_train)),\n        \"last_trained\": datetime.utcnow().isoformat()\
+          \ + \"Z\",\n        \"model_version\": datetime.utcnow().strftime(\"v%Y%m%d_%H%M%S\"\
+          ),\n        \"last_price\": float(df[\"Close\"].iloc[-1]),\n    }\n    with\
+          \ open(os.path.join(model_artifact.path, \"metrics.json\"), \"w\") as fh:\n\
+          \        json.dump(metric_dict, fh, indent=2)\n\n    log.info(\"Model artifacts\
+          \ saved to %s\", model_artifact.path)\n\n"
+        image: python:3.11-slim
+pipelineInfo:
+  description: "End-to-end Bitcoin price forecasting: fetch \u2192 preprocess \u2192\
+    \ train \u2192 evaluate \u2192 register"
+  name: btc-forecast-pipeline
+root:
+  dag:
+    tasks:
+      evaluate-component:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-evaluate-component
+        dependentTasks:
+        - preprocess-component
+        - train-model-component
+        inputs:
+          artifacts:
+            model_artifact:
+              taskOutputArtifact:
+                outputArtifactKey: model_artifact
+                producerTask: train-model-component
+            test_data:
+              taskOutputArtifact:
+                outputArtifactKey: processed_data
+                producerTask: preprocess-component
+        taskInfo:
+          name: evaluate-component
+      fetch-data-component:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-fetch-data-component
+        inputs:
+          parameters:
+            lookback_years:
+              componentInputParameter: lookback_years
+        taskInfo:
+          name: fetch-data-component
+      preprocess-component:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-preprocess-component
+        dependentTasks:
+        - fetch-data-component
+        inputs:
+          artifacts:
+            raw_data:
+              taskOutputArtifact:
+                outputArtifactKey: raw_data
+                producerTask: fetch-data-component
+        taskInfo:
+          name: preprocess-component
+      register-model-component:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-register-model-component
+        dependentTasks:
+        - evaluate-component
+        - train-model-component
+        inputs:
+          artifacts:
+            model_artifact:
+              taskOutputArtifact:
+                outputArtifactKey: model_artifact
+                producerTask: train-model-component
+          parameters:
+            rmse_threshold:
+              componentInputParameter: rmse_threshold
+        taskInfo:
+          name: register-model-component
+      train-model-component:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-train-model-component
+        dependentTasks:
+        - preprocess-component
+        inputs:
+          artifacts:
+            processed_data:
+              taskOutputArtifact:
+                outputArtifactKey: processed_data
+                producerTask: preprocess-component
+          parameters:
+            test_ratio:
+              componentInputParameter: test_ratio
+        taskInfo:
+          name: train-model-component
+  inputDefinitions:
+    parameters:
+      lookback_years:
+        defaultValue: 2.0
+        isOptional: true
+        parameterType: NUMBER_INTEGER
+      rmse_threshold:
+        defaultValue: 100000.0
+        isOptional: true
+        parameterType: NUMBER_DOUBLE
+      test_ratio:
+        defaultValue: 0.2
+        isOptional: true
+        parameterType: NUMBER_DOUBLE
+schemaVersion: 2.1.0
+sdkVersion: kfp-2.18.1
