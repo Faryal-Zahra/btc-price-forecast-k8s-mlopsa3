@@ -105,25 +105,22 @@ def _make_predictions(days: int):
 
     rmse = metrics.get("rmse", 1000.0)
 
-    # Try to load latest processed data for feature-based iterative forecast
-    artifacts_dir = "artifacts"
-    processed_csv = os.path.join(os.path.dirname(artifacts_dir), "data", "processed", "btc_processed.csv")
-
-    # Determine repository root (app/ is a subdir; processed data is at repo root)
+    # Latest rows saved next to the model by training; fall back to the repo's processed data
+    processed_csv = _get_artifact_path("recent_data.csv")
     repo_root = os.path.dirname(os.path.abspath(__file__))
-    # When running from app/ the repo root is one level up
     candidate = os.path.join(repo_root, "..", "data", "processed", "btc_processed.csv")
-    if os.path.exists(candidate):
+    if not os.path.exists(processed_csv) and os.path.exists(candidate):
         processed_csv = candidate
 
     if os.path.exists(processed_csv):
         try:
-            import sys
+            try:
+                from train_forecast import build_lag_features, forecast_next_n_days
+            except ImportError:
+                import sys
 
-            src_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src")
-            if src_dir not in sys.path:
-                sys.path.insert(0, src_dir)
-            from train_forecast import build_lag_features, forecast_next_n_days
+                sys.path.insert(0, os.path.join(repo_root, "..", "src"))
+                from train_forecast import build_lag_features, forecast_next_n_days
             import pandas as pd
 
             df = pd.read_csv(processed_csv, index_col=0, parse_dates=True)

@@ -43,3 +43,14 @@ Thumbs.db
 # Git
 .git/
 .gitignore
+
+# Repo-root build context: keep it small
+artifacts/
+report/
+k8s/
+kubeflow/
+dags/
+tests/
+.github/
+*.docx
+*.pdf

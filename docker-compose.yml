@@ -51,8 +51,8 @@ services:
   # --------------------------------------------------------------------------
   flask-api:
     build:
-      context: app/
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: app/Dockerfile
     container_name: btc-forecast-api
     ports:
       - "5000:5000"

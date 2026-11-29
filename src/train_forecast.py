@@ -39,6 +39,7 @@ METRICS_PATH = ARTIFACTS_DIR / "metrics.json"
 # Feature configuration
 # ---------------------------------------------------------------------------
 LAG_DAYS = [1, 2, 3, 4, 5, 6, 7, 14, 30]
+RECENT_ROWS = 60
 
 FEATURE_COLS = [
     "SMA_7",
@@ -298,6 +299,7 @@ def run_training_pipeline() -> Dict:
     logger.info("=== Training pipeline started ===")
 
     df = load_processed_data()
+    recent_df = df.tail(RECENT_ROWS)  # enough history for the longest lag (30 days)
     df = build_lag_features(df)
 
     feature_names = get_feature_names(df)
@@ -317,6 +319,10 @@ def run_training_pipeline() -> Dict:
 
     last_price = float(df[TARGET_COL].iloc[-1])
     save_artifacts(model, scaler, metrics, last_price, training_samples=len(X_train))
+
+    # Ship the latest rows with the model so the API can forecast without the full dataset
+    recent_df.to_csv(ARTIFACTS_DIR / "recent_data.csv")
+    logger.info("Recent data saved to %s", ARTIFACTS_DIR / "recent_data.csv")
 
     logger.info("=== Training pipeline finished ===")
     return metrics

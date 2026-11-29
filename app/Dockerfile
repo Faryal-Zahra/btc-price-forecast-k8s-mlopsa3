@@ -16,7 +16,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /build
 
 # Copy only the dependency manifest first to exploit layer caching
-COPY requirements.txt .
+COPY app/requirements.txt .
 
 # Install into a user-local prefix so we can copy the whole tree cleanly
 RUN pip install --upgrade pip \
@@ -39,8 +39,9 @@ WORKDIR /app
 COPY --from=builder /install /usr/local
 
 # Copy application source
-COPY app.py .
-COPY requirements.txt .
+COPY app/app.py .
+COPY src/train_forecast.py .
+COPY app/requirements.txt .
 
 # Create writable directories for artifacts and logs
 RUN mkdir -p /app/artifacts /app/logs \
@@ -56,6 +57,6 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
     || exit 1
 
 # Copy gunicorn config (optional – falls back to defaults if absent)
-COPY --chown=appuser:appuser gunicorn.conf.py /app/gunicorn.conf.py
+COPY --chown=appuser:appuser app/gunicorn.conf.py /app/gunicorn.conf.py
 
 CMD ["gunicorn", "--config", "/app/gunicorn.conf.py", "app:app"]
