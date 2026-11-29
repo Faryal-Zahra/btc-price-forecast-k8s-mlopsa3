@@ -1,0 +1,93 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: btc-forecast-api
+  namespace: mlops
+  labels:
+    app: btc-forecast-api
+    version: "1.0.0"
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: btc-forecast-api
+  template:
+    metadata:
+      labels:
+        app: btc-forecast-api
+    spec:
+      containers:
+      - name: btc-forecast-api
+        image: faryalzahra/btc-forecast-api:latest
+        ports:
+        - containerPort: 5000
+          protocol: TCP
+        env:
+        - name: MODEL_PATH
+          valueFrom:
+            configMapKeyRef:
+              name: btc-forecast-config
+              key: MODEL_PATH
+        - name: LOG_LEVEL
+          valueFrom:
+            configMapKeyRef:
+              name: btc-forecast-config
+              key: LOG_LEVEL
+        - name: MAX_FORECAST_DAYS
+          valueFrom:
+            configMapKeyRef:
+              name: btc-forecast-config
+              key: MAX_FORECAST_DAYS
+        - name: ARTIFACTS_DIR
+          valueFrom:
+            configMapKeyRef:
+              name: btc-forecast-config
+              key: ARTIFACTS_DIR
+        - name: MODEL_STAGE
+          valueFrom:
+            configMapKeyRef:
+              name: btc-forecast-config
+              key: MODEL_STAGE
+        - name: PORT
+          valueFrom:
+            configMapKeyRef:
+              name: btc-forecast-config
+              key: PORT
+        - name: SECRET_KEY
+          valueFrom:
+            secretKeyRef:
+              name: btc-forecast-secret
+              key: SECRET_KEY
+        resources:
+          requests:
+            cpu: "100m"
+            memory: "128Mi"
+          limits:
+            cpu: "500m"
+            memory: "512Mi"
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 5000
+          initialDelaySeconds: 15
+          periodSeconds: 10
+          failureThreshold: 3
+          successThreshold: 1
+          timeoutSeconds: 5
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 5000
+          initialDelaySeconds: 10
+          periodSeconds: 5
+          failureThreshold: 3
+          successThreshold: 1
+          timeoutSeconds: 3
+        volumeMounts:
+        - name: model-storage
+          mountPath: /app/models
+      volumes:
+      - name: model-storage
+        persistentVolumeClaim:
+          claimName: btc-model-pvc
+      terminationGracePeriodSeconds: 30

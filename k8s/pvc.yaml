@@ -1,0 +1,15 @@
+# PersistentVolumeClaim – shared storage for model artifacts
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: btc-model-pvc
+  namespace: mlops
+  labels:
+    app: btc-forecast-api
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+  # storageClassName: standard   # uncomment and set for your cloud provider

@@ -1,0 +1,37 @@
+---
+# ClusterIP Service – internal cluster communication
+apiVersion: v1
+kind: Service
+metadata:
+  name: btc-forecast-api-clusterip
+  namespace: mlops
+  labels:
+    app: btc-forecast-api
+spec:
+  type: ClusterIP
+  selector:
+    app: btc-forecast-api
+  ports:
+  - name: http
+    protocol: TCP
+    port: 80
+    targetPort: 5000
+
+---
+# LoadBalancer Service – exposes the API outside the cluster
+apiVersion: v1
+kind: Service
+metadata:
+  name: btc-forecast-api
+  namespace: mlops
+  labels:
+    app: btc-forecast-api
+spec:
+  type: LoadBalancer
+  selector:
+    app: btc-forecast-api
+  ports:
+  - name: http
+    protocol: TCP
+    port: 80
+    targetPort: 5000
